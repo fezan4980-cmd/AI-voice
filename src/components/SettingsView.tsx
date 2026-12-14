@@ -1,11 +1,21 @@
 import { useState } from 'react';
-import { CheckCircle2, Database, KeyRound, ShieldCheck, Trash2, AlertCircle } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  Database,
+  KeyRound,
+  Loader2,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {
   GEMINI_TTS_MODELS,
   LANGUAGE_OPTIONS,
   type GeminiTtsModel,
   type SupportedLanguage,
 } from '../shared/studioConfig';
+import { parseJsonResponse } from '../lib/apiClient';
 
 export interface StudioPreferences {
   defaultLanguage: SupportedLanguage;
@@ -46,6 +56,82 @@ export function SettingsView({
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [confirmClearSamples, setConfirmClearSamples] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [isTestingApis, setIsTestingApis] = useState(false);
+  const [apiCheckResult, setApiCheckResult] = useState<{
+    runtime: string;
+    vercelEnv: string | null;
+    gemini: { connected: boolean; secretConfigured: boolean; httpStatus: number; error: string | null; audioBytes?: number };
+    elevenLabs: { connected: boolean; secretConfigured: boolean; httpStatus: number; error: string | null };
+  } | null>(null);
+  const [apiCheckError, setApiCheckError] = useState<string | null>(null);
+
+  const handleTestProductionApis = async () => {
+    setIsTestingApis(true);
+    setApiCheckError(null);
+    try {
+      const [gemRes, elRes] = await Promise.all([
+        fetch('/api/tts/diagnostics', { cache: 'no-store' }),
+        fetch('/api/custom-voices/diagnostics', { cache: 'no-store' }),
+      ]);
+      const [gemParsed, elParsed] = await Promise.all([
+        parseJsonResponse<{
+          secretConfigured: boolean;
+          connected: boolean;
+          httpStatus: number;
+          runtime: string;
+          vercelEnv: string | null;
+          audioBytes?: number;
+          error: string | null;
+        }>(gemRes, 'Gemini API diagnostic'),
+        parseJsonResponse<{
+          secretConfigured: boolean;
+          connected: boolean;
+          httpStatus: number;
+          runtime: string;
+          vercelEnv: string | null;
+          providerError: string | null;
+        }>(elRes, 'ElevenLabs API diagnostic'),
+      ]);
+
+      if (!gemParsed.ok || !gemParsed.data) {
+        setApiCheckError(gemParsed.errorMessage || 'Backend API diagnostic route did not respond with JSON.');
+        setApiCheckResult(null);
+        return;
+      }
+
+      setApiCheckResult({
+        runtime: gemParsed.data.runtime,
+        vercelEnv: gemParsed.data.vercelEnv,
+        gemini: {
+          connected: gemParsed.data.connected,
+          secretConfigured: gemParsed.data.secretConfigured,
+          httpStatus: gemParsed.data.httpStatus,
+          error: gemParsed.data.error,
+          audioBytes: gemParsed.data.audioBytes,
+        },
+        elevenLabs: elParsed.ok && elParsed.data
+          ? {
+              connected: elParsed.data.connected,
+              secretConfigured: elParsed.data.secretConfigured,
+              httpStatus: elParsed.data.httpStatus,
+              error: elParsed.data.providerError,
+            }
+          : {
+              connected: false,
+              secretConfigured: false,
+              httpStatus: elParsed.status,
+              error: elParsed.errorMessage || 'ElevenLabs diagnostic failed.',
+            },
+      });
+    } catch (err) {
+      setApiCheckError(
+        err instanceof Error ? `Could not reach backend APIs: ${err.message}` : 'Could not reach backend APIs.',
+      );
+      setApiCheckResult(null);
+    } finally {
+      setIsTestingApis(false);
+    }
+  };
 
   const handleClearHistory = async () => {
     await onClearAllHistory();
@@ -198,18 +284,64 @@ export function SettingsView({
 
       {/* Server-Side API Configuration Status (Read-Only — No Key Inputs) */}
       <section className="rounded-xl border border-[#1E2B45] bg-[#0D1526] p-6 space-y-5">
-        <div className="flex items-center gap-2.5">
-          <KeyRound className="w-5 h-5 text-[#D4AF37]" />
-          <h2 className="text-base font-semibold text-[#F4F1EA]">
-            Server-Side API Credentials
-          </h2>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <KeyRound className="w-5 h-5 text-[#D4AF37]" />
+            <h2 className="text-base font-semibold text-[#F4F1EA]">
+              Server-Side API Credentials
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleTestProductionApis}
+            disabled={isTestingApis}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-[#243454] bg-[#070B14] text-xs font-medium text-[#F4F1EA] hover:border-[#D4AF37]/60 hover:text-[#E5C458] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
+          >
+            {isTestingApis ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
+            ) : (
+              <Activity className="w-3.5 h-3.5 text-[#D4AF37]" />
+            )}
+            <span>Test Production APIs</span>
+          </button>
         </div>
 
         <p className="text-xs text-[#9BA8BF] leading-relaxed">
           For personal security, API keys are never stored in browser JavaScript or entered inside
-          app forms. Configure secrets strictly in your AI Studio environment under{' '}
-          <span className="text-[#F4F1EA] font-medium">Settings &gt; Secrets</span>.
+          app forms. Configure secrets in AI Studio under{' '}
+          <span className="text-[#F4F1EA] font-medium">Settings &gt; Secrets</span> and in Vercel
+          under <span className="text-[#F4F1EA] font-medium">Project Settings &gt; Environment Variables</span>.
         </p>
+
+        {apiCheckError && (
+          <div className="rounded-xl border border-red-900/60 bg-red-950/40 px-4 py-3 text-xs text-red-200">
+            {apiCheckError}
+          </div>
+        )}
+
+        {apiCheckResult && (
+          <div className="rounded-xl border border-[#243454] bg-[#070B14] p-4 space-y-2 text-xs">
+            <p className="font-mono text-[#8D9BB5] tabular-nums">
+              Runtime: {apiCheckResult.runtime}
+              {apiCheckResult.vercelEnv ? ` (${apiCheckResult.vercelEnv})` : ''}
+            </p>
+            <p className="text-[#CBD5E1] tabular-nums">
+              Gemini TTS:{' '}
+              <span className={apiCheckResult.gemini.connected ? 'text-emerald-300 font-medium' : 'text-red-300 font-medium'}>
+                {apiCheckResult.gemini.connected ? `Connected (HTTP ${apiCheckResult.gemini.httpStatus})` : `Failed (HTTP ${apiCheckResult.gemini.httpStatus || '—'})`}
+              </span>
+              {apiCheckResult.gemini.error ? ` — ${apiCheckResult.gemini.error}` : ''}
+            </p>
+            <p className="text-[#CBD5E1] tabular-nums">
+              ElevenLabs:{' '}
+              <span className={apiCheckResult.elevenLabs.connected ? 'text-emerald-300 font-medium' : 'text-amber-300 font-medium'}>
+                {apiCheckResult.elevenLabs.connected ? `Connected (HTTP ${apiCheckResult.elevenLabs.httpStatus})` : `Not Connected (HTTP ${apiCheckResult.elevenLabs.httpStatus || '—'})`}
+              </span>
+              {apiCheckResult.elevenLabs.error ? ` — ${apiCheckResult.elevenLabs.error}` : ''}
+            </p>
+          </div>
+        )}
 
         <div className="divide-y divide-[#1A253D]">
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

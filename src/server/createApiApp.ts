@@ -13,7 +13,7 @@ import {
   type SpeakingPaceId,
   type SpeakingStyleId,
   type SupportedLanguage,
-} from '../shared/studioConfig';
+} from '../shared/studioConfig.js';
 
 const ELEVENLABS_API_BASE = 'https://api.elevenlabs.io/v1';
 
@@ -376,8 +376,79 @@ export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Parse JSON strictly for non-multipart API routes
-  app.use(express.json({ limit: '4mb' }));
+  // Guard against hosts that pre-parse req.body before invoking Express
+  const jsonParser = express.json({ limit: '4mb' });
+  app.use((req, res, next) => {
+    if (
+      req.body &&
+      typeof req.body === 'object' &&
+      !Buffer.isBuffer(req.body) &&
+      Object.keys(req.body).length > 0
+    ) {
+      return next();
+    }
+    return jsonParser(req, res, next);
+  });
+
+  // 1b. Secure Gemini TTS Live Connection Diagnostic Endpoint
+  app.get('/api/tts/diagnostics', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const runtime = process.env.VERCEL ? 'vercel' : 'node';
+    const vercelEnv = process.env.VERCEL_ENV || null;
+    const checkedAt = new Date().toISOString();
+    const client = getTtsClient();
+
+    if (!client) {
+      return res.status(200).json({
+        secretConfigured: false,
+        connected: false,
+        httpStatus: 0,
+        runtime,
+        vercelEnv,
+        model: 'gemini-3.8-flash-lite-tts',
+        audioBytes: 0,
+        error:
+          runtime === 'vercel'
+            ? 'GEMINI_API_KEY is not set in this Vercel environment. Add it in Vercel Project Settings > Environment Variables for Production and Preview, then redeploy.'
+            : 'GEMINI_API_KEY is not set on the server. Add it in AI Studio Settings > Secrets.',
+        checkedAt,
+      });
+    }
+
+    try {
+      const sample = await generateGeminiAudioChunk({
+        text: 'السلام علیکم۔',
+        model: 'gemini-3.8-flash-lite-tts',
+        voiceName: 'Charon',
+        styleDirective: 'Natural, clear Urdu greeting.',
+      });
+      const audioBytes = Buffer.from(sample.audioBase64, 'base64').byteLength;
+      return res.status(200).json({
+        secretConfigured: true,
+        connected: audioBytes > 44,
+        httpStatus: 200,
+        runtime,
+        vercelEnv,
+        model: 'gemini-3.8-flash-lite-tts',
+        audioBytes,
+        error: null,
+        checkedAt,
+      });
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      return res.status(200).json({
+        secretConfigured: true,
+        connected: false,
+        httpStatus: classified.status,
+        runtime,
+        vercelEnv,
+        model: 'gemini-3.8-flash-lite-tts',
+        audioBytes: 0,
+        error: classified.error,
+        checkedAt,
+      });
+    }
+  });
 
   // 1. Studio API Status (never returns or logs secrets)
   app.get('/api/status', (_req, res) => {
