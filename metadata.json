@@ -1,0 +1,6 @@
+{
+  "name": "Ashfaq AI Voice Studio",
+  "description": "Create Natural Human-Like AI Voices — Personal AI Voice Generator Studio for Urdu, Hindi, English, and Arabic narration powered by Google Gemini Text-to-Speech and optional custom voice cloning.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

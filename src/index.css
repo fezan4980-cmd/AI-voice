@@ -1,0 +1,141 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-urdu: "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif;
+  --font-arabic: "Noto Naskh Arabic", serif;
+  --font-hindi: "Noto Sans Devanagari", "Plus Jakarta Sans", sans-serif;
+
+  --color-obsidian: #070B14;
+  --color-navy: #0B1120;
+  --color-navy-elevated: #11192C;
+  --color-navy-border: #1E2B45;
+  --color-gold: #D4AF37;
+  --color-gold-bright: #E5C458;
+  --color-gold-muted: #9C7E24;
+  --color-ivory: #F4F1EA;
+  --color-slate-muted: #9BA8BF;
+}
+
+@layer base {
+  html {
+    background-color: #070B14;
+    color: #F4F1EA;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #070B14;
+    overflow-x: hidden;
+  }
+
+  /* Accessible focus ring in burnished gold */
+  :focus-visible {
+    outline: 2px solid #D4AF37;
+    outline-offset: 2px;
+  }
+}
+
+.font-display-studio {
+  font-family: var(--font-display);
+}
+
+.font-urdu-nastaliq {
+  font-family: var(--font-urdu);
+  line-height: 2.35;
+}
+
+.font-arabic-naskh {
+  font-family: var(--font-arabic);
+  line-height: 1.95;
+}
+
+.font-hindi-devanagari {
+  font-family: var(--font-hindi);
+  line-height: 1.85;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek range input for audio timeline & studio sliders */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: #1E2B45;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: #D4AF37;
+  border: 2px solid #070B14;
+  margin-top: -5px;
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.35);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].studio-slider::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: #1E2B45;
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: #D4AF37;
+  border: 2px solid #070B14;
+}
+
+/* Subtle custom scrollbars for dark navy studio */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #070B14;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1E2B45;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #2C3E61;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
