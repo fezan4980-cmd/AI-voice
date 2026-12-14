@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   Check,
   CheckCircle2,
@@ -19,7 +20,37 @@ import {
 } from 'lucide-react';
 import type { CustomClonedVoice, CustomVoiceSettings } from '../shared/studioConfig';
 import type { StoredVoiceSample } from '../lib/audioDb';
-import { base64ToUint8Array, formatAudioTime, formatFileSize } from '../lib/audioEncoder';
+import {
+  base64ToUint8Array,
+  compressAudioSampleIfNeeded,
+  formatAudioTime,
+  formatFileSize,
+} from '../lib/audioEncoder';
+import { parseJsonResponse } from '../lib/apiClient';
+
+interface ElevenLabsDiagnosticResult {
+  secretConfigured: boolean;
+  connected: boolean;
+  httpStatus: number;
+  runtime: 'vercel' | 'node';
+  vercelEnv: string | null;
+  providerError: string | null;
+  subscription: {
+    tier: string | null;
+    status: string | null;
+    canUseInstantVoiceCloning: boolean | null;
+    voiceSlotsUsed: number | null;
+    voiceLimit: number | null;
+    characterCount: number | null;
+    characterLimit: number | null;
+  } | null;
+  voicesSummary: {
+    totalVoices: number;
+    customVoiceCount: number;
+    categories: Record<string, number>;
+  } | null;
+  checkedAt: string;
+}
 
 interface CustomVoicesViewProps {
   elevenLabsConfigured: boolean;
@@ -77,6 +108,11 @@ export function CustomVoicesView({
   const [testingVoiceId, setTestingVoiceId] = useState<string | null>(null);
   const [playingTestId, setPlayingTestId] = useState<string | null>(null);
   const [manageError, setManageError] = useState<string | null>(null);
+
+  // Secure backend ElevenLabs diagnostic state
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [diagnosticResult, setDiagnosticResult] = useState<ElevenLabsDiagnosticResult | null>(null);
+  const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
 
   // Recording refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -323,13 +359,43 @@ export function CustomVoicesView({
     .filter((s) => selectedSampleIds.includes(s.id))
     .reduce((sum, s) => sum + s.durationSeconds, 0);
 
+  const handleTestApiConnection = async () => {
+    setIsTestingConnection(true);
+    setDiagnosticError(null);
+    try {
+      const res = await fetch('/api/custom-voices/diagnostics', { cache: 'no-store' });
+      const parsed = await parseJsonResponse<ElevenLabsDiagnosticResult>(
+        res,
+        'ElevenLabs connection test',
+      );
+      if (!parsed.ok || !parsed.data) {
+        setDiagnosticResult(null);
+        setDiagnosticError(parsed.errorMessage || 'Connection diagnostic failed.');
+        return;
+      }
+      setDiagnosticResult(parsed.data);
+      if (parsed.data.connected) {
+        await onRefreshCustomVoices();
+      }
+    } catch (err) {
+      setDiagnosticResult(null);
+      setDiagnosticError(
+        err instanceof Error
+          ? `Could not reach backend diagnostic route: ${err.message}`
+          : 'Could not reach backend diagnostic route.',
+      );
+    } finally {
+      setIsTestingConnection(false);
+    }
+  };
+
   const handleCreateCustomVoice = async () => {
     setCloneError(null);
     setCloneSuccess(null);
 
     if (!elevenLabsConfigured) {
       setCloneError(
-        'Real voice cloning requires ELEVENLABS_API_KEY configured in AI Studio Settings > Secrets. Your local recordings remain safely saved in your browser until you connect it.',
+        'Real voice cloning requires ELEVENLABS_API_KEY configured on the server (AI Studio Settings > Secrets or Vercel Environment Variables). Your local recordings remain safely saved in your browser.',
       );
       return;
     }
@@ -358,8 +424,18 @@ export function CustomVoicesView({
       formData.append('consentConfirmed', 'true');
       formData.append('removeBackgroundNoise', removeBackgroundNoise ? 'true' : 'false');
 
+      let totalUploadBytes = 0;
       for (const sample of chosenSamples) {
-        formData.append('files', sample.audioBlob, sample.name);
+        // Optimize large uncompressed WAV samples to MP3 so uploads stay well below Vercel's 4.5 MB limit
+        const prepared = await compressAudioSampleIfNeeded(sample.audioBlob, sample.name);
+        totalUploadBytes += prepared.blob.size;
+        formData.append('files', prepared.blob, prepared.filename);
+      }
+
+      if (totalUploadBytes > 4_300_000) {
+        throw new Error(
+          `Selected audio samples total ${formatFileSize(totalUploadBytes)}, which may exceed Vercel's 4.5 MB serverless upload limit. Select 1–2 shorter clips (30–90 seconds) and try again.`,
+        );
       }
 
       const res = await fetch('/api/custom-voices/clone', {
@@ -367,12 +443,17 @@ export function CustomVoicesView({
         body: formData,
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Could not create custom voice.');
+      const parsed = await parseJsonResponse<{
+        voice?: { voiceId: string; name: string };
+      }>(res, 'Creating custom voice clone');
+
+      if (!parsed.ok || !parsed.data?.voice) {
+        throw new Error(parsed.errorMessage || 'Could not create custom voice.');
       }
 
-      setCloneSuccess(`Custom voice "${data.voice.name}" created and ready to use in Text to Speech.`);
+      setCloneSuccess(
+        `Custom voice "${parsed.data.voice.name}" created (ID: ${parsed.data.voice.voiceId}) and ready to use in Text to Speech.`,
+      );
       setVoiceName('');
       setVoiceDescription('');
       setConsentConfirmed(false);
@@ -401,19 +482,22 @@ export function CustomVoicesView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           voiceId: voice.voiceId,
-          text: 'Hello, this is a live studio test of my personal custom voice inside Ashfaq AI Voice Studio.',
+          text: 'السلام علیکم۔ This is a live voice test inside Ashfaq AI Voice Studio.',
           stability: customVoiceSettings.stability,
           similarityBoost: customVoiceSettings.similarityBoost,
           style: customVoiceSettings.style,
           speed: customVoiceSettings.speed,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Voice test failed.');
+      const parsed = await parseJsonResponse<{ audioBase64?: string }>(
+        res,
+        'Testing custom voice',
+      );
+      if (!parsed.ok || !parsed.data?.audioBase64) {
+        throw new Error(parsed.errorMessage || 'Voice test failed.');
       }
 
-      const bytes = base64ToUint8Array(data.audioBase64);
+      const bytes = base64ToUint8Array(parsed.data.audioBase64);
       const blob = new Blob([new Uint8Array(bytes)], { type: 'audio/mpeg' });
       const url = URL.createObjectURL(blob);
       sampleUrlRef.current = url;
@@ -442,9 +526,9 @@ export function CustomVoicesView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: renameDraft.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Could not rename voice.');
+      const parsed = await parseJsonResponse(res, 'Renaming custom voice');
+      if (!parsed.ok) {
+        throw new Error(parsed.errorMessage || 'Could not rename voice.');
       }
       setRenamingId(null);
       setRenameDraft('');
@@ -463,9 +547,9 @@ export function CustomVoicesView({
       const res = await fetch(`/api/custom-voices/${encodeURIComponent(voiceId)}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Could not delete voice.');
+      const parsed = await parseJsonResponse(res, 'Deleting custom voice');
+      if (!parsed.ok) {
+        throw new Error(parsed.errorMessage || 'Could not delete voice.');
       }
       setConfirmDeleteId(null);
       await onRefreshCustomVoices();
@@ -510,16 +594,98 @@ export function CustomVoicesView({
             </h2>
           </div>
 
-          <span
-            className={`text-xs font-medium ${
-              elevenLabsConfigured ? 'text-emerald-300' : 'text-amber-300'
-            }`}
-          >
-            {elevenLabsConfigured
-              ? 'ElevenLabs API Connected'
-              : 'ELEVENLABS_API_KEY Not Configured'}
-          </span>
+          <div className="flex items-center gap-3 flex-wrap">
+            <span
+              className={`text-xs font-medium ${
+                elevenLabsConfigured ? 'text-emerald-300' : 'text-amber-300'
+              }`}
+            >
+              {elevenLabsConfigured
+                ? 'ElevenLabs API Connected'
+                : 'ELEVENLABS_API_KEY Not Configured'}
+            </span>
+            <button
+              type="button"
+              onClick={handleTestApiConnection}
+              disabled={isTestingConnection}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-[#243454] bg-[#070B14] text-xs font-medium text-[#F4F1EA] hover:border-[#D4AF37]/60 hover:text-[#E5C458] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isTestingConnection ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
+              ) : (
+                <Activity className="w-3.5 h-3.5 text-[#D4AF37]" />
+              )}
+              <span>Test API Connection</span>
+            </button>
+          </div>
         </div>
+
+        {diagnosticError && (
+          <div className="rounded-xl border border-red-900/60 bg-red-950/40 px-4 py-3 text-xs text-red-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+            <span>{diagnosticError}</span>
+          </div>
+        )}
+
+        {diagnosticResult && (
+          <div className="rounded-xl border border-[#243454] bg-[#070B14] p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#F4F1EA]">
+                Live ElevenLabs Diagnostic ·{' '}
+                <span className={diagnosticResult.connected ? 'text-emerald-300' : 'text-red-300'}>
+                  {diagnosticResult.connected ? 'Connected' : 'Not Connected'}
+                </span>
+              </span>
+              <span className="font-mono text-[#8D9BB5] tabular-nums">
+                HTTP {diagnosticResult.httpStatus || '—'} · Secret:{' '}
+                {diagnosticResult.secretConfigured ? 'Configured' : 'Missing'} · Runtime:{' '}
+                {diagnosticResult.runtime}
+                {diagnosticResult.vercelEnv ? ` (${diagnosticResult.vercelEnv})` : ''}
+              </span>
+            </div>
+
+            {diagnosticResult.subscription && (
+              <p className="text-[#9BA8BF] tabular-nums">
+                Plan: <span className="text-[#F4F1EA]">{diagnosticResult.subscription.tier || 'unknown'}</span>{' '}
+                · Instant Voice Cloning:{' '}
+                <span
+                  className={
+                    diagnosticResult.subscription.canUseInstantVoiceCloning
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }
+                >
+                  {diagnosticResult.subscription.canUseInstantVoiceCloning === true
+                    ? 'Enabled'
+                    : diagnosticResult.subscription.canUseInstantVoiceCloning === false
+                      ? 'Requires paid Starter+ plan'
+                      : 'Unknown'}
+                </span>
+                {diagnosticResult.subscription.characterLimit !== null && (
+                  <>
+                    {' '}
+                    · Quota:{' '}
+                    <span className="font-mono text-[#F4F1EA]">
+                      {(diagnosticResult.subscription.characterCount ?? 0).toLocaleString()} /{' '}
+                      {diagnosticResult.subscription.characterLimit.toLocaleString()} chars
+                    </span>
+                  </>
+                )}
+              </p>
+            )}
+
+            {diagnosticResult.voicesSummary && (
+              <p className="text-[#9BA8BF] tabular-nums">
+                Voices accessible: {diagnosticResult.voicesSummary.totalVoices} total ·{' '}
+                {diagnosticResult.voicesSummary.customVoiceCount} saved custom/workspace voices
+              </p>
+            )}
+
+            {diagnosticResult.providerError && (
+              <p className="text-amber-200 leading-relaxed">{diagnosticResult.providerError}</p>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-[#9BA8BF] leading-relaxed">
           <div className="rounded-xl bg-[#070B14] border border-[#1A253D] p-4 space-y-1.5">
@@ -538,7 +704,8 @@ export function CustomVoicesView({
             <p>
               Provide at least <span className="text-[#F4F1EA]">30 seconds</span> of clean speech
               (1–2 minutes recommended). Record in a quiet room, single speaker only, no background
-              music or echo. Supported formats: WAV, MP3, M4A, WebM, OGG, FLAC (up to 10 MB each).
+              music or echo. Supported formats: WAV, MP3, M4A, WebM, OGG, FLAC (large WAV clips are
+              auto-compressed to MP3 for fast Vercel uploads).
             </p>
           </div>
 
@@ -546,9 +713,10 @@ export function CustomVoicesView({
             <p className="font-semibold text-[#F4F1EA]">Pricing &amp; Setup</p>
             <p>
               ElevenLabs requires a paid plan (Starter plan from ~$5/month) to create Instant Voice
-              Clones via API. Add <span className="font-mono text-[#E5C458]">ELEVENLABS_API_KEY</span>{' '}
-              in AI Studio <span className="text-[#F4F1EA]">Settings &gt; Secrets</span>. English,
-              Hindi, and Arabic are natively supported; Urdu works best in Gemini TTS mode.
+              Clones via API. Set <span className="font-mono text-[#E5C458]">ELEVENLABS_API_KEY</span>{' '}
+              in both AI Studio <span className="text-[#F4F1EA]">Settings &gt; Secrets</span> and
+              your <span className="text-[#F4F1EA]">Vercel Environment Variables</span> (Production
+              &amp; Preview, then redeploy).
             </p>
           </div>
         </div>
@@ -924,7 +1092,10 @@ export function CustomVoicesView({
                           <h3 className="text-sm font-semibold text-[#F4F1EA] truncate">
                             {voice.name}
                           </h3>
-                          <p className="text-xs text-[#8D9BB5] mt-0.5 line-clamp-2">
+                          <p className="text-[11px] text-[#7E8DA8] mt-0.5 font-mono">
+                            {voice.category || 'cloned'} · {voice.voiceId}
+                          </p>
+                          <p className="text-xs text-[#8D9BB5] mt-1 line-clamp-2">
                             {voice.description}
                           </p>
                         </div>
@@ -983,30 +1154,34 @@ export function CustomVoicesView({
                           <span>{isPlaying ? 'Stop' : 'Test'}</span>
                         </button>
 
-                        <button
-                          type="button"
-                          aria-label={`Rename ${voice.name}`}
-                          onClick={() => {
-                            setRenamingId(voice.voiceId);
-                            setRenameDraft(voice.name);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-[#1E2B45] bg-[#0D1526] text-[#CBD5E1] hover:border-[#D4AF37]/60 hover:text-[#E5C458] cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+                        {voice.isEditable !== false && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Rename ${voice.name}`}
+                              onClick={() => {
+                                setRenamingId(voice.voiceId);
+                                setRenameDraft(voice.name);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-[#1E2B45] bg-[#0D1526] text-[#CBD5E1] hover:border-[#D4AF37]/60 hover:text-[#E5C458] cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
 
-                        <button
-                          type="button"
-                          aria-label={`Delete ${voice.name}`}
-                          onClick={() => {
-                            setConfirmDeleteId(voice.voiceId);
-                            setRenamingId(null);
-                          }}
-                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-[#1E2B45] bg-[#0D1526] text-[#9BA8BF] hover:border-red-900/60 hover:text-red-300 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${voice.name}`}
+                              onClick={() => {
+                                setConfirmDeleteId(voice.voiceId);
+                                setRenamingId(null);
+                              }}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-[#1E2B45] bg-[#0D1526] text-[#9BA8BF] hover:border-red-900/60 hover:text-red-300 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>

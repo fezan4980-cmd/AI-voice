@@ -63,6 +63,7 @@ export interface CustomClonedVoice {
   description: string;
   previewUrl?: string;
   category?: string;
+  isEditable?: boolean;
   createdAt?: string;
 }
 

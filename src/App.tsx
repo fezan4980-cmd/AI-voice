@@ -45,6 +45,7 @@ import {
   triggerBlobDownload,
 } from './lib/audioEncoder';
 import { splitTextIntoChunks } from './lib/textChunker';
+import { parseJsonResponse } from './lib/apiClient';
 import { HomeDashboard, type StudioSection } from './components/HomeDashboard';
 import {
   TextToSpeechStudio,
@@ -150,21 +151,35 @@ export default function App() {
     setIsLoadingCustomVoices(true);
     setCustomVoicesError(null);
     try {
-      const res = await fetch('/api/custom-voices');
-      const data = await res.json();
-      setElevenLabsConfigured(Boolean(data.configured));
-      if (!res.ok) {
-        setCustomVoicesError(data?.error || 'Could not load custom voices.');
+      const res = await fetch('/api/custom-voices', { cache: 'no-store' });
+      const parsed = await parseJsonResponse<{
+        configured?: boolean;
+        voices?: CustomClonedVoice[];
+      }>(res, 'Checking custom voices');
+
+      if (!parsed.ok || !parsed.data) {
+        if (parsed.data && typeof parsed.data.configured === 'boolean') {
+          setElevenLabsConfigured(parsed.data.configured);
+        }
+        setCustomVoicesError(
+          parsed.errorMessage || 'Could not load custom voices from the server.',
+        );
         return;
       }
-      const list: CustomClonedVoice[] = data.voices || [];
+
+      setElevenLabsConfigured(Boolean(parsed.data.configured));
+      const list: CustomClonedVoice[] = parsed.data.voices || [];
       setCustomVoices(list);
       setSelectedCustomVoiceId((prev) => {
         if (prev && list.some((v) => v.voiceId === prev)) return prev;
         return list[0]?.voiceId || '';
       });
-    } catch {
-      setCustomVoicesError('Network error while checking custom voices.');
+    } catch (err) {
+      setCustomVoicesError(
+        err instanceof Error
+          ? `Could not reach backend API (/api/custom-voices): ${err.message}`
+          : 'Could not reach backend API (/api/custom-voices).',
+      );
     } finally {
       setIsLoadingCustomVoices(false);
     }
@@ -175,17 +190,20 @@ export default function App() {
 
     async function bootstrap() {
       try {
-        const statusRes = await fetch('/api/status');
-        if (statusRes.ok && active) {
-          const status = await statusRes.json();
-          setGeminiConfigured(Boolean(status.geminiConfigured));
-          setElevenLabsConfigured(Boolean(status.elevenLabsConfigured));
-          if (status.elevenLabsConfigured) {
+        const statusRes = await fetch('/api/status', { cache: 'no-store' });
+        const parsed = await parseJsonResponse<{
+          geminiConfigured?: boolean;
+          elevenLabsConfigured?: boolean;
+        }>(statusRes, 'Checking API status');
+        if (parsed.ok && parsed.data && active) {
+          setGeminiConfigured(Boolean(parsed.data.geminiConfigured));
+          setElevenLabsConfigured(Boolean(parsed.data.elevenLabsConfigured));
+          if (parsed.data.elevenLabsConfigured) {
             refreshCustomVoices();
           }
         }
       } catch {
-        // Keep defaults; generation endpoint will report network errors explicitly
+        // Keep defaults; API endpoints will surface exact errors on action
       }
 
       try {
@@ -330,19 +348,22 @@ export default function App() {
           signal: controller.signal,
         });
 
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
+        const parsed = await parseJsonResponse<{
+          audioBase64?: string;
+        }>(response, `Generating section ${i + 1} of ${chunks.length}`);
+
+        if (!parsed.ok || !parsed.data) {
           setStudioError({
-            code: data?.code || `HTTP_${response.status}`,
+            code: parsed.errorCode || `HTTP_${response.status}`,
             message:
-              data?.error ||
+              parsed.errorMessage ||
               `Generation failed on section ${i + 1} of ${chunks.length}. Please retry.`,
-            retryable: data?.retryable ?? response.status >= 500,
+            retryable: parsed.retryable ?? response.status >= 500,
           });
           return;
         }
 
-        if (!data.audioBase64) {
+        if (!parsed.data.audioBase64) {
           setStudioError({
             code: 'EMPTY_AUDIO',
             message: `Section ${i + 1} returned empty audio from the server. Please retry.`,
@@ -352,7 +373,7 @@ export default function App() {
         }
 
         generatedAudioChunks.push({
-          audioBase64: data.audioBase64,
+          audioBase64: parsed.data.audioBase64,
           followsParagraphBreak: chunk.followsParagraphBreak,
         });
       }

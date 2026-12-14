@@ -322,6 +322,44 @@ function float32ToInt16(input: Float32Array): Int16Array {
   return output;
 }
 
+/**
+ * Compresses large uncompressed audio samples (e.g., WAV > 2.2 MB) to clean
+ * 128kbps mono MP3 in-browser so uploads reliably stay within Vercel's 4.5 MB
+ * serverless function body limit while preserving vocal clarity for cloning.
+ */
+export async function compressAudioSampleIfNeeded(
+  blob: Blob,
+  filename: string,
+  maxBytesBeforeCompress = 2_200_000,
+): Promise<{ blob: Blob; filename: string }> {
+  if (blob.size <= maxBytesBeforeCompress) {
+    return { blob, filename };
+  }
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    try {
+      const arrayBuffer = await blob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      const mono = decoded.getChannelData(0);
+      const pcm = float32ToInt16(mono);
+      const mp3Blob = encodeInt16PcmToMp3(pcm, decoded.sampleRate || 44100, 1, 128);
+      if (mp3Blob.size > 0 && mp3Blob.size < blob.size) {
+        const baseName = filename.replace(/\.[^.]+$/, '') || 'voice-sample';
+        return { blob: mp3Blob, filename: `${baseName}.mp3` };
+      }
+      return { blob, filename };
+    } finally {
+      await ctx.close();
+    }
+  } catch {
+    return { blob, filename };
+  }
+}
+
 export function generateMeaningfulMp3Filename(params: {
   text: string;
   voiceName: string;
